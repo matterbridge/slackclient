@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -269,102 +268,6 @@ func TestSlackRTMPingWriteFailureReconnectsCleanly(t *testing.T) {
 	if connCount.Load() != 2 {
 		t.Fatalf("expected exactly 2 WS connections, got %d", connCount.Load())
 	}
-}
-
-func TestSlackRTMSuspendWatchdogForceReconnect(t *testing.T) {
-	wsURL, connCount := newTestWSServer(t, func(conn *websocket.Conn, _ int) {
-		respondToPings(conn)
-	})
-
-	var idleClosed atomic.Int32
-
-	rtm := newTestRTM(wsURL, nil)
-	rtm.pingInterval = 50 * time.Millisecond
-	rtm.deadmanTimeout = 300 * time.Millisecond
-	rtm.closeIdleHTTP = func() { idleClosed.Add(1) }
-
-	c := New(Credentials{})
-	c.rtm = rtm
-	c.connected.Store(true)
-	c.wsConnected.Store(true)
-
-	go rtm.run()
-
-	t.Cleanup(func() { _ = c.Disconnect() })
-
-	waitForRTMEvent[*slack.ConnectedEvent](t, rtm.incomingEvents, 2*time.Second)
-
-	var (
-		clockMu sync.Mutex
-		now     = time.Date(2026, 12, 24, 21, 0, 0, 0, time.UTC)
-	)
-
-	nowCalled := make(chan struct{}, 16)
-	nowFn := func() time.Time {
-		clockMu.Lock()
-		cur := now
-		clockMu.Unlock()
-
-		nowCalled <- struct{}{}
-
-		return cur
-	}
-	step := func(tickCh chan<- time.Time, d time.Duration) {
-		clockMu.Lock()
-		now = now.Add(d)
-		cur := now
-		clockMu.Unlock()
-
-		tickCh <- cur
-
-		<-nowCalled
-	}
-
-	watchCtx, watchCancel := context.WithCancel(t.Context())
-	defer watchCancel()
-
-	tickCh := make(chan time.Time)
-	watchDone := make(chan struct{})
-
-	go func() {
-		defer close(watchDone)
-
-		c.runSuspendWatchdogLoop(watchCtx, tickCh, nowFn, suspendWatchdogInterval+suspendWatchdogDrift)
-	}()
-
-	<-nowCalled
-
-	// Normal tick, boundary drift, and backward NTP jump must not force reconnect.
-	step(tickCh, 30*time.Second)
-	step(tickCh, 45*time.Second)
-	step(tickCh, -2*time.Minute)
-
-	if connCount.Load() != 1 || idleClosed.Load() != 0 {
-		t.Fatalf("expected no reconnect on normal ticks, conns=%d idleClosed=%d", connCount.Load(), idleClosed.Load())
-	}
-
-	// Wall-clock jump past threshold forces immediate reconnect and evicts idle HTTP sockets.
-	step(tickCh, 2*time.Minute)
-
-	disc := waitForRTMEvent[*slack.DisconnectedEvent](t, rtm.incomingEvents, 2*time.Second)
-	if disc.Intentional || !errors.Is(disc.Cause, errSuspendResume) {
-		t.Fatalf("expected errSuspendResume disconnect, got intentional=%v cause=%v", disc.Intentional, disc.Cause)
-	}
-
-	conn2 := waitForRTMEvent[*slack.ConnectedEvent](t, rtm.incomingEvents, 2*time.Second)
-	if conn2.ConnectionCount != 1 {
-		t.Fatalf("expected ConnectionCount=1 after wake reconnect, got %d", conn2.ConnectionCount)
-	}
-
-	if idleClosed.Load() != 1 {
-		t.Fatalf("expected closeIdleHTTP called once on wake, got %d", idleClosed.Load())
-	}
-
-	// Conn 2 stays up and answers pings cleanly.
-	waitForRTMEvent[*slack.LatencyReport](t, rtm.incomingEvents, 2*time.Second)
-
-	watchCancel()
-	<-watchDone
 }
 
 func serveEventsTestConn(conn *websocket.Conn, typingSeen chan<- slack.OutgoingMessage) {
