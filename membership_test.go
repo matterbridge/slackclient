@@ -155,22 +155,38 @@ func TestGetConversationInfoNegativeCachesChannelNotFoundOnly(t *testing.T) {
 	}
 }
 
-func TestOpenDMChannelAndSetDMChannelOpenPreserveMetadata(t *testing.T) {
-	c := newMockMembershipSlackClient(t, func(w http.ResponseWriter, r *http.Request) {
+func mockOpenDMHandler(openCalls *atomic.Int32) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/conversations.open" {
 			w.WriteHeader(http.StatusNotFound)
 
 			return
 		}
 
+		openCalls.Add(1)
+
+		_ = r.ParseForm()
+		users := r.FormValue("users")
+
+		chID := "D_NEW"
+		if users == "U_BOB" {
+			chID = "D_EXISTING"
+		}
+
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"ok":      true,
-			"channel": map[string]any{"id": "D_NEW"},
+			"channel": map[string]any{"id": chID},
 		})
-	})
+	}
+}
 
-	// Pre-seed a closed DM with Latest metadata to confirm SetDMChannelOpen preserves Latest.
+func TestOpenDMChannelAndSetDMChannelOpenPreserveMetadata(t *testing.T) {
+	var openCalls atomic.Int32
+
+	c := newMockMembershipSlackClient(t, mockOpenDMHandler(&openCalls))
+
+	// Pre-seed a closed DM (still present in dmChannels) with Latest metadata.
 	c.cacheChannel(slack.Channel{
 		GroupConversation: slack.GroupConversation{
 			Conversation: slack.Conversation{
@@ -187,10 +203,24 @@ func TestOpenDMChannelAndSetDMChannelOpenPreserveMetadata(t *testing.T) {
 		t.Fatal("closed DM should start with IsChannelMember=false")
 	}
 
-	c.SetDMChannelOpen("D_EXISTING", "U_BOB")
+	// OpenDMChannel must reopen a previously closed DM even when dmChannels[U_BOB] is cached.
+	reopenedID, err := c.OpenDMChannel(t.Context(), "U_BOB")
+	if err != nil {
+		t.Fatalf("OpenDMChannel(U_BOB) failed: %v", err)
+	}
+
+	if reopenedID != "D_EXISTING" || openCalls.Load() != 1 {
+		t.Fatalf("expected OpenDMChannel(U_BOB) to reopen D_EXISTING via API, got id=%q calls=%d", reopenedID, openCalls.Load())
+	}
 
 	if !c.IsChannelMember("D_EXISTING") {
-		t.Fatal("SetDMChannelOpen should mark D_EXISTING as joined")
+		t.Fatal("OpenDMChannel should mark reopened D_EXISTING as joined")
+	}
+
+	// Second call hits the active fast path without calling conversations.open again.
+	reopenedID, err = c.OpenDMChannel(t.Context(), "U_BOB")
+	if err != nil || reopenedID != "D_EXISTING" || openCalls.Load() != 1 {
+		t.Fatalf("expected cached active DM fast path, got id=%q calls=%d err=%v", reopenedID, openCalls.Load(), err)
 	}
 
 	c.RLock()
@@ -198,12 +228,12 @@ func TestOpenDMChannelAndSetDMChannelOpenPreserveMetadata(t *testing.T) {
 	c.RUnlock()
 
 	if existing.Latest == nil || existing.Latest.Timestamp != "1700000000.000100" {
-		t.Fatalf("SetDMChannelOpen clobbered existing Latest metadata: %+v", existing.Latest)
+		t.Fatalf("OpenDMChannel clobbered existing Latest metadata: %+v", existing.Latest)
 	}
 
 	chID, err := c.OpenDMChannel(t.Context(), "U_ALICE")
 	if err != nil {
-		t.Fatalf("OpenDMChannel failed: %v", err)
+		t.Fatalf("OpenDMChannel(U_ALICE) failed: %v", err)
 	}
 
 	if chID != "D_NEW" {
@@ -212,5 +242,30 @@ func TestOpenDMChannelAndSetDMChannelOpenPreserveMetadata(t *testing.T) {
 
 	if !c.HasChannelMembership("D_NEW") || !c.IsChannelMember("D_NEW") {
 		t.Fatal("OpenDMChannel must mark newly opened DM as joined")
+	}
+}
+
+func TestSetChannelJoinedIMOpenAndNormalization(t *testing.T) {
+	c := New(Credentials{})
+
+	c.SetDMChannelOpen(" d_lower ", "U_LOW")
+
+	if !c.HasChannelMembership("d_lower") || !c.IsChannelMember(" d_lower ") {
+		t.Fatal("expected normalized lookup for lowercase/whitespace DM ID")
+	}
+
+	// SetChannelJoined(false) on a 1:1 IM must also clear channelData.IsOpen.
+	c.SetChannelJoined(" d_lower ", false)
+
+	if c.IsChannelMember("D_LOWER") {
+		t.Fatal("expected IsChannelMember=false after SetChannelJoined(false)")
+	}
+
+	c.RLock()
+	closedDM := c.channelData["D_LOWER"]
+	c.RUnlock()
+
+	if closedDM.IsOpen {
+		t.Fatal("SetChannelJoined(false) must set IsOpen=false on cached 1:1 IM")
 	}
 }
