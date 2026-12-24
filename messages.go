@@ -51,9 +51,7 @@ func (c *Client) OpenDMChannel(ctx context.Context, userID string) (string, erro
 		return "", err
 	}
 
-	c.Lock()
-	c.dmChannels[userID] = dchannel.ID
-	c.Unlock()
+	c.SetDMChannelOpen(dchannel.ID, userID)
 
 	return dchannel.ID, nil
 }
