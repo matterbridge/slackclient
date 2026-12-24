@@ -415,7 +415,7 @@ func isFatalRTMAuthError(err error) bool {
 }
 
 func computeRTMBackoff(err error, base, maxBackoff time.Duration) time.Duration {
-	wait := jitterDuration(min(base, maxBackoff))
+	wait := min(jitterDuration(min(base, maxBackoff)), maxBackoff)
 
 	rl, ok := errors.AsType[*slack.RateLimitedError](err)
 	if ok && rl.RetryAfter > wait {
@@ -519,6 +519,24 @@ func (r *slackRTM) readLoop(
 	}
 }
 
+func (r *slackRTM) drainRawCh(
+	connCtx context.Context,
+	rawCh <-chan json.RawMessage,
+	deadman *time.Timer,
+	deadmanTimeout time.Duration,
+) bool {
+	for {
+		select {
+		case raw := <-rawCh:
+			if r.handleRawEvent(connCtx, raw, deadman, deadmanTimeout) == rtmEventTypeGoodbye {
+				return true
+			}
+		default:
+			return false
+		}
+	}
+}
+
 func (r *slackRTM) connectionLoop(
 	connCtx context.Context,
 	conn *websocket.Conn,
@@ -546,6 +564,10 @@ func (r *slackRTM) connectionLoop(
 		case <-connCtx.Done():
 			return connCtx.Err()
 		case err := <-readErrCh:
+			if r.drainRawCh(connCtx, rawCh, deadman, deadmanTimeout) {
+				return slack.ErrRTMGoodbye
+			}
+
 			return err
 		case <-deadman.C:
 			return slack.ErrRTMDeadman

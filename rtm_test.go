@@ -456,7 +456,9 @@ func TestSlackHTTPTransportAndCookieDialer(t *testing.T) {
 	if len(cookies) != 1 || cookies[0].Name != "d" || cookies[0].Value != "secret-cookie" {
 		t.Fatalf("unexpected dialer cookies: %#v", cookies)
 	}
+}
 
+func TestComputeRTMBackoff(t *testing.T) {
 	// computeRTMBackoff respects RateLimitedError.RetryAfter and jitters base backoff.
 	rlWait := computeRTMBackoff(&slack.RateLimitedError{RetryAfter: time.Minute}, time.Second, 5*time.Minute)
 	if rlWait != time.Minute {
@@ -467,4 +469,116 @@ func TestSlackHTTPTransportAndCookieDialer(t *testing.T) {
 	if normalWait < 2*time.Second || normalWait > 3*time.Second {
 		t.Fatalf("expected jittered backoff in [2s, 3s], got %s", normalWait)
 	}
+
+	// Jittered backoff never exceeds maxBackoff when base == maxBackoff.
+	for range 32 {
+		capped := computeRTMBackoff(errors.New("transient"), 5*time.Minute, 5*time.Minute)
+		if capped != 5*time.Minute {
+			t.Fatalf("expected backoff capped at 5m, got %s", capped)
+		}
+	}
+}
+
+func TestSlackRTMDrainsBufferedRawFramesOnReadError(t *testing.T) {
+	rtm := newTestRTM("", nil)
+	rtm.pingInterval = time.Hour
+	rtm.deadmanTimeout = time.Hour
+
+	rawCh := make(chan json.RawMessage, 4)
+	readErrCh := make(chan error, 1)
+
+	// Pre-populate both rawCh and readErrCh so select can pick readErrCh first;
+	// trailing messages and goodbye must still be delivered deterministically.
+	rawCh <- json.RawMessage(`{"type":"message","channel":"C1","user":"U2","text":"final"}`)
+
+	rawCh <- json.RawMessage(`{"type":"goodbye"}`)
+
+	readErrCh <- errors.New("unexpected EOF")
+
+	cause := rtm.connectionLoop(t.Context(), nil, rawCh, readErrCh)
+	if !errors.Is(cause, slack.ErrRTMGoodbye) {
+		t.Fatalf("expected ErrRTMGoodbye after draining rawCh, got %v", cause)
+	}
+
+	msgEv := waitForRTMEvent[*slack.MessageEvent](t, rtm.incomingEvents, time.Second)
+	if msgEv.Channel != "C1" || msgEv.Text != "final" {
+		t.Fatalf("expected trailing message delivered before close, got %#v", msgEv)
+	}
+
+	// Without goodbye, trailing messages are still delivered and the read error is returned.
+	rawCh2 := make(chan json.RawMessage, 4)
+	readErrCh2 := make(chan error, 1)
+	readErr := errors.New("connection reset by peer")
+
+	rawCh2 <- json.RawMessage(`{"type":"message","channel":"C2","user":"U3","text":"last"}`)
+
+	readErrCh2 <- readErr
+
+	cause2 := rtm.connectionLoop(t.Context(), nil, rawCh2, readErrCh2)
+	if !errors.Is(cause2, readErr) {
+		t.Fatalf("expected %v, got %v", readErr, cause2)
+	}
+
+	msgEv2 := waitForRTMEvent[*slack.MessageEvent](t, rtm.incomingEvents, time.Second)
+	if msgEv2.Channel != "C2" || msgEv2.Text != "last" {
+		t.Fatalf("expected trailing message delivered before EOF, got %#v", msgEv2)
+	}
+}
+
+func TestSlackRTMWritePingErrorAndErrorEvents(t *testing.T) {
+	wsURL, _ := newTestWSServer(t, func(conn *websocket.Conn, _ int) {
+		drainReadUntilClose(conn)
+	})
+
+	conn, resp, err := websocket.DefaultDialer.DialContext(t.Context(), wsURL, nil)
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+
+	if err != nil {
+		t.Fatalf("dial test WS: %v", err)
+	}
+
+	// Closing the client conn deterministically forces ticker.C -> writePing to fail.
+	_ = conn.Close()
+
+	rtm := newTestRTM(wsURL, nil)
+	rtm.pingInterval = 5 * time.Millisecond
+	rtm.deadmanTimeout = time.Hour
+
+	cause := rtm.connectionLoop(t.Context(), conn, make(chan json.RawMessage), make(chan error, 1))
+	if cause == nil {
+		t.Fatal("expected writePing error on closed websocket")
+	}
+
+	// Verify malformed JSON, unmapped event, non-rate-limit ack error, and outgoing errors.
+	deadman := time.NewTimer(time.Hour)
+	defer deadman.Stop()
+
+	rtm.handleRawEvent(t.Context(), json.RawMessage(`{invalid`), deadman, time.Hour)
+	_ = waitForRTMEvent[*slack.UnmarshallingErrorEvent](t, rtm.incomingEvents, time.Second)
+
+	rtm.handleRawEvent(t.Context(), json.RawMessage(`{"type":"unknown_future_event"}`), deadman, time.Hour)
+	unmapped := waitForRTMEvent[*slack.UnmarshallingErrorEvent](t, rtm.incomingEvents, time.Second)
+
+	_, isUnmapped := errors.AsType[*slack.UnmappedError](unmapped.ErrorObj)
+	if !isUnmapped {
+		t.Fatalf("expected *slack.UnmappedError, got %T", unmapped.ErrorObj)
+	}
+
+	rtm.handleRawEvent(t.Context(), json.RawMessage(`{"ok":false,"reply_to":7,"error":{"code":2,"msg":"bad msg"}}`), deadman, time.Hour)
+	ackErr := waitForRTMEvent[*slack.AckErrorEvent](t, rtm.incomingEvents, time.Second)
+
+	if ackErr.ReplyTo != 7 {
+		t.Fatalf("expected AckErrorEvent ReplyTo=7, got %d", ackErr.ReplyTo)
+	}
+
+	_ = rtm.writeOutgoing(t.Context(), conn, &slack.OutgoingMessage{
+		Type: "message",
+		Text: strings.Repeat("x", slack.MaxMessageTextLength+1),
+	})
+	_ = waitForRTMEvent[*slack.MessageTooLongEvent](t, rtm.incomingEvents, time.Second)
+
+	_ = rtm.writeOutgoing(t.Context(), conn, &slack.OutgoingMessage{Type: "typing", Channel: "C1"})
+	_ = waitForRTMEvent[*slack.OutgoingErrorEvent](t, rtm.incomingEvents, time.Second)
 }
