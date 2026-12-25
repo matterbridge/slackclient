@@ -127,7 +127,7 @@ func (c *Client) handleSuspendResumeForSeq(ctx context.Context, wallDelta time.D
 		return
 	}
 
-	rtm.forceReconnect(errSuspendResume, func() bool {
+	rtm.forceReconnectIf(errSuspendResume, func() bool {
 		return c.watchdogResetSeq.Load() == resetSeq
 	}, func() {
 		c.logger.Warnf("Slack wall-clock jump detected (%s, system suspend/resume); forcing reconnect", wallDelta.Round(time.Second))

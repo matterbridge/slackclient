@@ -197,6 +197,10 @@ func TestSlackSuspendWatchdogSkipsPostWakeReconnect(t *testing.T) {
 		t.Fatalf("expected 1 suspend reconnect after subsequent sleep, got %d", idleClosed.Load())
 	}
 
+	if rtm.forceReconnect(errSuspendResume, nil) {
+		t.Fatal("expected forceReconnect to return false when activeConn is nil")
+	}
+
 	_ = closed1
 
 	cancel()

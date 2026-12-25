@@ -166,7 +166,11 @@ func (r *slackRTM) disconnect(timeout time.Duration) error {
 	}
 }
 
-func (r *slackRTM) forceReconnect(cause error, allow func() bool, beforeClose func()) bool {
+func (r *slackRTM) forceReconnect(cause error, beforeClose func()) bool {
+	return r.forceReconnectIf(cause, nil, beforeClose)
+}
+
+func (r *slackRTM) forceReconnectIf(cause error, allow func() bool, beforeClose func()) bool {
 	r.connMu.Lock()
 	conn := r.activeConn
 	cancel := r.activeCancel
