@@ -55,6 +55,7 @@ type slackRTM struct {
 	dialWS        func(context.Context, string, http.Header) (*websocket.Conn, *http.Response, error)
 	closeIdleHTTP func()
 	onInfo        func(*slack.Info)
+	onConnect     func()
 	logger        *logrus.Entry
 	apiLogger     *logrus.Entry
 
@@ -165,12 +166,12 @@ func (r *slackRTM) disconnect(timeout time.Duration) error {
 	}
 }
 
-func (r *slackRTM) forceReconnect(cause error, beforeClose func()) bool {
+func (r *slackRTM) forceReconnect(cause error, allow func() bool, beforeClose func()) bool {
 	r.connMu.Lock()
 	conn := r.activeConn
 	cancel := r.activeCancel
 
-	if conn == nil {
+	if conn == nil || (allow != nil && !allow()) {
 		r.connMu.Unlock()
 
 		return false
@@ -205,6 +206,10 @@ func (r *slackRTM) beginConnection(conn *websocket.Conn) (context.Context, conte
 	connCtx, connCancel := context.WithCancel(r.ctx)
 
 	r.connMu.Lock()
+	if r.onConnect != nil {
+		r.onConnect()
+	}
+
 	r.activeConn = conn
 	r.activeCancel = connCancel
 	r.activeCause = nil
