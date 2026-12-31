@@ -118,3 +118,31 @@ func TestHTTPClientAPIStatsConcurrent(t *testing.T) {
 		t.Fatalf("unexpected concurrent APIStats: %+v", got)
 	}
 }
+
+func TestHTTPClientReLoginPreservesAPIStatsAndSubMsAccumulation(t *testing.T) {
+	c := New(Credentials{})
+	okRT := apiStatsRoundTripFunc(func(_ *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"ok":true}`))}, nil
+	})
+
+	hc1 := newHTTPClientWithOpts("", "", 5*time.Second, false, nil, nil, &c.apiStats)
+	hc1.c.Transport = okRT
+	_ = doTestSlackCall(hc1, "https://slack.com/api/rtm.connect")
+
+	hc2 := newHTTPClientWithOpts("", "", 5*time.Second, false, nil, nil, &c.apiStats)
+	hc2.c.Transport = okRT
+	_ = doTestSlackCall(hc2, "https://slack.com/api/rtm.connect")
+
+	if got := c.APIStats(); got.Calls != 2 || got.Errors != 0 {
+		t.Fatalf("expected monotonic Calls=2 across new httpClient instances, got %+v", got)
+	}
+
+	var counters apiStatsCounters
+	for range 5 {
+		counters.recordHTTP(400*time.Microsecond, &http.Response{StatusCode: http.StatusOK}, nil)
+	}
+
+	if got := counters.snapshot(); got.Calls != 5 || got.TotalMs != 2 {
+		t.Fatalf("sub-millisecond snapshot = %+v, want Calls=5 TotalMs=2", got)
+	}
+}
