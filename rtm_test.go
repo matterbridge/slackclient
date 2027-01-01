@@ -605,6 +605,8 @@ func TestSlackRTMRoutineWSCloseClassification(t *testing.T) {
 
 		go rtm.run()
 
+		t.Cleanup(func() { _ = rtm.disconnect(2 * time.Second) })
+
 		waitForRTMEvent[*slack.ConnectedEvent](t, rtm.incomingEvents, 2*time.Second)
 
 		disc := waitForRTMEvent[*slack.DisconnectedEvent](t, rtm.incomingEvents, 2*time.Second)
@@ -640,7 +642,7 @@ func TestSlackRTMNonRoutineDisconnectClassification(t *testing.T) {
 		t.Fatal("expected nil cause to remain nil")
 	}
 
-	// Forced reconnect override (e.g. suspend/resume) must never be wrapped as routine even if a goodbye races.
+	// Forced reconnect override (e.g. suspend/resume) must not be wrapped as routine.
 	wsURL, _ := newTestWSServer(t, func(conn *websocket.Conn, idx int) {
 		if idx == 1 {
 			drainReadUntilClose(conn)
