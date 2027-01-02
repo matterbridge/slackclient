@@ -85,6 +85,7 @@ type Client struct {
 	initUsersCancel      context.CancelFunc
 
 	initialChannelsLogged atomic.Bool
+	redactLogs            atomic.Int32
 	apiStats              apiStatsCounters
 
 	watchdogMu        sync.Mutex
@@ -203,15 +204,17 @@ func (c *Client) LoginContext(ctx context.Context) error {
 	}
 
 	hc := newHTTPClientWithOpts(cookie, c.UserAgent, c.httpTimeout(), c.SkipTLSVerify, c.logger, c.apiLogger, &c.apiStats)
+	hc.redactLogs = &c.redactLogs
 
 	opts := []slack.Option{
 		slack.OptionDebug(true),
-		slack.OptionLog(slackLogAdapter{logger: c.apiLogger}),
+		slack.OptionLog(slackLogAdapter{logger: c.apiLogger, redactLogs: &c.redactLogs}),
 		slack.OptionHTTPClient(hc),
 	}
 
 	sc := slack.New(token, opts...)
 	rtm := newSlackRTM(sc, newWebSocketDialerWithTLS(cookie, c.SkipTLSVerify), hc, c.setRTMInfo, c.logger, c.apiLogger)
+	rtm.redactLogs = &c.redactLogs
 	rtm.userAgent = c.UserAgent
 	rtm.connectTimeout = c.connectTimeout()
 	rtm.onConnect = c.resetSuspendWatchdog
@@ -310,7 +313,7 @@ func (c *Client) waitForInfo(ctx context.Context, rtm *slackRTM) error {
 				c.setRTMInfo(ev.Info)
 
 				if ev.Info != nil && ev.Info.Team != nil {
-					c.logger.Infof("found our team %s (id: %s)", ev.Info.Team.Name, ev.Info.Team.ID)
+					c.logger.Infof("found our team %s (id: %s)", c.redactTeam(ev.Info.Team.Name), ev.Info.Team.ID)
 				}
 
 				return nil
@@ -372,7 +375,7 @@ func (c *Client) Logout() error {
 
 	err := c.Disconnect()
 	if err != nil {
-		c.logger.Debug("logoutfrom slack", err)
+		c.logger.Debug("logoutfrom slack", c.redactErr(err))
 	}
 
 	c.resetUserPrefetch()
@@ -697,12 +700,13 @@ func newHTTPClientWithOpts(cookie, userAgent string, timeout time.Duration, skip
 // TLS.
 // taken from https://github.com/insomniacslk/irc-slack/blob/master/pkg/ircslack/irc_server.go
 type httpClient struct {
-	c         http.Client
-	cookie    string
-	userAgent string
-	logger    *logrus.Entry
-	apiLogger *logrus.Entry
-	stats     *apiStatsCounters
+	c          http.Client
+	cookie     string
+	userAgent  string
+	logger     *logrus.Entry
+	apiLogger  *logrus.Entry
+	redactLogs *atomic.Int32
+	stats      *apiStatsCounters
 }
 
 // taken from https://github.com/insomniacslk/irc-slack/blob/master/pkg/ircslack/irc_server.go
@@ -732,7 +736,7 @@ func (hc *httpClient) Do(req *http.Request) (*http.Response, error) {
 
 	if err != nil {
 		if hc.apiLogger != nil {
-			hc.apiLogger.Warnf("%s %s: %s (%s)", req.Method, req.URL.Path, err, duration)
+			hc.apiLogger.Warnf("%s %s: %s (%s)", req.Method, req.URL.Path, redactErrValue(redactLevelFromAtomic(hc.redactLogs), err), duration)
 		}
 
 		return resp, err
@@ -790,11 +794,19 @@ func newWebSocketDialerWithTLS(cookie string, skipTLSVerify bool) *websocket.Dia
 }
 
 type slackLogAdapter struct {
-	logger *logrus.Entry
+	logger     *logrus.Entry
+	redactLogs *atomic.Int32
 }
 
 func (l slackLogAdapter) Output(_ int, s string) error {
-	l.logger.Trace(strings.TrimRight(s, "\r\n"))
+	trimmed := strings.TrimRight(s, "\r\n")
+	if redactLevelFromAtomic(l.redactLogs) >= redactLevelAll {
+		l.logger.Tracef("slack SDK: %s", redactPayloadBytes(len(trimmed)))
+
+		return nil
+	}
+
+	l.logger.Trace(trimmed)
 
 	return nil
 }

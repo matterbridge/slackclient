@@ -321,7 +321,7 @@ func (c *Client) fetchClientCounts(ctx context.Context) (map[string]clientCounts
 
 	resp, err := hc.Do(req)
 	if err != nil {
-		c.logger.Debugf("client.counts: %s", err)
+		c.logger.Debugf("client.counts: %s", c.redactErr(err))
 
 		return nil, false
 	}
@@ -337,7 +337,7 @@ func (c *Client) fetchClientCounts(ctx context.Context) (map[string]clientCounts
 
 	err = json.Unmarshal(body, &parsed)
 	if err != nil || !parsed.Ok {
-		c.logger.Debugf("client.counts unavailable: err=%v slack_err=%s", err, parsed.Error)
+		c.logger.Debugf("client.counts unavailable: err=%v slack_err=%s", c.redactErr(err), c.redactContent(parsed.Error))
 
 		return nil, false
 	}
@@ -412,7 +412,7 @@ func (c *Client) enrichConversationLatest(parentCtx context.Context, channels []
 			ChannelID: ch.ID,
 		})
 		if err != nil {
-			c.logger.Debugf("GetConversationInfo %s: %s", ch.ID, err)
+			c.logger.Debugf("GetConversationInfo %s: %s", ch.ID, c.redactErr(err))
 
 			break
 		}
@@ -537,13 +537,13 @@ func (c *Client) refreshAllConversations(ctx context.Context) ([]slack.Channel, 
 	//nolint:goconst
 	channels, err := c.fetchConversationPages(ctx, []string{convTypePublicChannel, "private_channel", "mpim"})
 	if err != nil {
-		c.logger.Error("GetConversations", err)
+		c.logger.Error("GetConversations", c.redactErr(err))
 	}
 
 	// Fetch 1-on-1 DMs separately so tokens lacking im:read still load channels.
 	ims, imErr := c.fetchConversationPages(ctx, []string{"im"})
 	if imErr != nil {
-		c.logger.Debugf("GetConversations(im): %s", imErr)
+		c.logger.Debugf("GetConversations(im): %s", c.redactErr(imErr))
 	} else {
 		channels = append(channels, ims...)
 	}
@@ -598,7 +598,7 @@ func (c *Client) teamLogSuffix() string {
 	c.RUnlock()
 
 	if info != nil && info.Team != nil && info.Team.Name != "" {
-		return " in team " + info.Team.Name
+		return " in team " + c.redactTeam(info.Team.Name)
 	}
 
 	return ""
@@ -674,7 +674,7 @@ func (c *Client) refreshJoinedConversations(ctx context.Context) ([]slack.Channe
 
 		if ctx.Err() == nil && isMissingIMScopeError(err) {
 			// Fall back to non-IM types so tokens lacking im:read still load channels.
-			c.logger.Debugf("GetConversationsForUser(all): %s; retrying without im", err)
+			c.logger.Debugf("GetConversationsForUser(all): %s; retrying without im", c.redactErr(err))
 
 			channels, err = c.fetchJoinedConversationPages(ctx, []string{convTypePublicChannel, "private_channel", "mpim"})
 		}
@@ -683,7 +683,7 @@ func (c *Client) refreshJoinedConversations(ctx context.Context) ([]slack.Channe
 			reconcileNonIM = false
 
 			if ctx.Err() == nil {
-				c.logger.Error("GetConversationsForUser", err)
+				c.logger.Error("GetConversationsForUser", c.redactErr(err))
 			}
 		}
 	}
@@ -1042,7 +1042,7 @@ func (c *Client) TopicContext(ctx context.Context, channelID string) string {
 		ChannelID: upperID,
 	})
 	if err != nil {
-		c.logger.Errorf("error getting topic of %s: %s", channelID, err)
+		c.logger.Errorf("error getting topic of %s: %s", channelID, c.redactErr(err))
 		return ""
 	}
 
@@ -1267,7 +1267,7 @@ func (c *Client) searchEdgeChannelID(ctx context.Context, cleanName string) stri
 
 	resp, err := hc.Do(req)
 	if err != nil {
-		c.logger.Debugf("edgeapi channels/search: %s", err)
+		c.logger.Debugf("edgeapi channels/search: %s", c.redactErr(err))
 
 		return ""
 	}
@@ -1303,7 +1303,7 @@ func (c *Client) parseEdgeChannelSearchMatch(body []byte, cleanName string) (sla
 
 	err := json.Unmarshal(body, &parsed)
 	if err != nil {
-		c.logger.Debugf("edgeapi channels/search decode: %s", err)
+		c.logger.Debugf("edgeapi channels/search decode: %s", c.redactErr(err))
 
 		return slack.Channel{}, false
 	}
