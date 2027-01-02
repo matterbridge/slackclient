@@ -348,7 +348,9 @@ func (c *Client) fetchEdgeUsersBatch(ctx context.Context, hc *httpClient, endpoi
 
 	resp, err := hc.Do(req)
 	if err != nil {
-		c.logger.Debugf("edgeapi users/info: %s", c.redactErr(err))
+		if c.debugEnabled() {
+			c.logger.Debugf("edgeapi users/info: %s", c.redactErr(err))
+		}
 
 		return false
 	}
@@ -372,7 +374,9 @@ func (c *Client) fetchEdgeUsersBatch(ctx context.Context, hc *httpClient, endpoi
 
 	err = json.Unmarshal(body, &parsed)
 	if err != nil {
-		c.logger.Debugf("edgeapi users/info decode: %s", c.redactErr(err))
+		if c.debugEnabled() {
+			c.logger.Debugf("edgeapi users/info decode: %s", c.redactErr(err))
+		}
 
 		return false
 	}

@@ -374,7 +374,7 @@ func (c *Client) Logout() error {
 	c.connected.Store(false)
 
 	err := c.Disconnect()
-	if err != nil {
+	if err != nil && entryEnabled(c.logger, logrus.DebugLevel) {
 		c.logger.Debug("logoutfrom slack", c.redactErr(err))
 	}
 
@@ -735,16 +735,26 @@ func (hc *httpClient) Do(req *http.Request) (*http.Response, error) {
 	duration := rawDuration.Round(time.Millisecond)
 
 	if err != nil {
-		if hc.apiLogger != nil {
-			hc.apiLogger.Warnf("%s %s: %s (%s)", req.Method, req.URL.Path, redactErrValue(redactLevelFromAtomic(hc.redactLogs), err), duration)
+		if entryEnabled(hc.apiLogger, logrus.WarnLevel) {
+			var path string
+			if req != nil && req.URL != nil {
+				path = req.URL.Path
+			}
+
+			hc.apiLogger.Warnf("%s %s: %s (%s)", req.Method, path, redactErrValue(redactLevelFromAtomic(hc.redactLogs), err), duration)
 		}
 
 		return resp, err
 	}
 
 	// Only the path is logged; the query string or body can carry credentials.
-	if hc.apiLogger != nil {
-		hc.apiLogger.Warnf("%s %s: %d (%s)", req.Method, req.URL.Path, resp.StatusCode, duration)
+	if entryEnabled(hc.apiLogger, logrus.WarnLevel) {
+		var path string
+		if req != nil && req.URL != nil {
+			path = req.URL.Path
+		}
+
+		hc.apiLogger.Warnf("%s %s: %d (%s)", req.Method, path, resp.StatusCode, duration)
 	}
 
 	return resp, nil
@@ -799,6 +809,10 @@ type slackLogAdapter struct {
 }
 
 func (l slackLogAdapter) Output(_ int, s string) error {
+	if !entryEnabled(l.logger, logrus.TraceLevel) {
+		return nil
+	}
+
 	trimmed := strings.TrimRight(s, "\r\n")
 	if redactLevelFromAtomic(l.redactLogs) >= redactLevelAll {
 		l.logger.Tracef("slack SDK: %s", redactPayloadBytes(len(trimmed)))
