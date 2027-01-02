@@ -232,39 +232,30 @@ func TestSlackRedactionAllocations(t *testing.T) {
 	c.SetRedactMessageLogs("all")
 
 	okResp := &http.Response{StatusCode: http.StatusOK}
-	hcNil := newHTTPClient("", time.Second, c.logger, nil)
-	hcNil.c.Transport = slackRoundTripFunc(func(_ *http.Request) (*http.Response, error) {
-		return okResp, nil
-	})
+	errBoom := errors.New("boom")
 
 	hcDisabled := newHTTPClient("", time.Second, c.logger, c.apiLogger)
 	hcDisabled.redactLogs = &c.redactLogs
-	hcDisabled.c.Transport = slackRoundTripFunc(func(_ *http.Request) (*http.Response, error) {
-		return okResp, nil
-	})
 
 	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://slack.com/api/auth.test", nil)
 
-	baseAllocs := testing.AllocsPerRun(100, func() {
-		resp, _ := hcNil.Do(req)
-		if resp != nil && resp.Body != nil {
-			resp.Body.Close()
-		}
+	allocs := testing.AllocsPerRun(100, func() {
+		hcDisabled.logAPIResult(req, okResp, nil, time.Millisecond)
 	})
+	if allocs != 0 {
+		t.Fatalf("disabled logAPIResult(ok) allocated %.1f times, want 0", allocs)
+	}
 
-	disabledAllocs := testing.AllocsPerRun(100, func() {
-		resp, _ := hcDisabled.Do(req)
-		if resp != nil && resp.Body != nil {
-			resp.Body.Close()
-		}
+	allocs = testing.AllocsPerRun(100, func() {
+		hcDisabled.logAPIResult(req, nil, errBoom, time.Millisecond)
 	})
-	if disabledAllocs > baseAllocs {
-		t.Fatalf("disabled httpClient.Do added %.1f allocs over nil logger (got %.1f vs %.1f)", disabledAllocs-baseAllocs, disabledAllocs, baseAllocs)
+	if allocs != 0 {
+		t.Fatalf("disabled logAPIResult(err) allocated %.1f times, want 0", allocs)
 	}
 
 	adapter := slackLogAdapter{logger: c.apiLogger, redactLogs: &c.redactLogs}
 
-	allocs := testing.AllocsPerRun(100, func() {
+	allocs = testing.AllocsPerRun(100, func() {
 		_ = adapter.Output(2, "Sending request: text=secret\n")
 	})
 	if allocs != 0 {

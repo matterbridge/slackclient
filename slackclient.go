@@ -716,7 +716,7 @@ func (hc *httpClient) Do(req *http.Request) (*http.Response, error) {
 	}
 
 	if hc.cookie != "" {
-		if hc.logger != nil {
+		if entryEnabled(hc.logger, logrus.TraceLevel) {
 			hc.logger.Trace("Setting auth cookie")
 		}
 
@@ -732,32 +732,30 @@ func (hc *httpClient) Do(req *http.Request) (*http.Response, error) {
 	resp, err := hc.c.Do(req)
 	rawDuration := time.Since(start)
 	hc.stats.recordHTTP(rawDuration, resp, err)
+	hc.logAPIResult(req, resp, err, rawDuration)
+
+	return resp, err
+}
+
+func (hc *httpClient) logAPIResult(req *http.Request, resp *http.Response, err error, rawDuration time.Duration) {
+	if !entryEnabled(hc.apiLogger, logrus.WarnLevel) {
+		return
+	}
+
+	var path string
+	if req != nil && req.URL != nil {
+		path = req.URL.Path
+	}
+
 	duration := rawDuration.Round(time.Millisecond)
-
 	if err != nil {
-		if entryEnabled(hc.apiLogger, logrus.WarnLevel) {
-			var path string
-			if req != nil && req.URL != nil {
-				path = req.URL.Path
-			}
+		hc.apiLogger.Warnf("%s %s: %s (%s)", req.Method, path, redactErrValue(redactLevelFromAtomic(hc.redactLogs), err), duration)
 
-			hc.apiLogger.Warnf("%s %s: %s (%s)", req.Method, path, redactErrValue(redactLevelFromAtomic(hc.redactLogs), err), duration)
-		}
-
-		return resp, err
+		return
 	}
 
 	// Only the path is logged; the query string or body can carry credentials.
-	if entryEnabled(hc.apiLogger, logrus.WarnLevel) {
-		var path string
-		if req != nil && req.URL != nil {
-			path = req.URL.Path
-		}
-
-		hc.apiLogger.Warnf("%s %s: %d (%s)", req.Method, path, resp.StatusCode, duration)
-	}
-
-	return resp, nil
+	hc.apiLogger.Warnf("%s %s: %d (%s)", req.Method, path, resp.StatusCode, duration)
 }
 
 func (hc *httpClient) closeIdleConnections() {
